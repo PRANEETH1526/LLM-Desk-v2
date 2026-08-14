@@ -93,9 +93,13 @@ validation *and* `get_sandbox_provider()`).
 
 Two implementations: `local.py` (host temp dir, portable Python file ops, shells
 out via bash) and `e2b.py` (E2B async SDK, lazily imported). `get_sandbox_provider()`
-selects between them. **A new provider (e.g. Docker) implements this same
-interface and nothing else changes** — the tools, agent loop, and manager all
-speak only to `Sandbox`/`SandboxProvider`.
+selects between them. **A new provider (e.g. Docker) implements only this
+interface** — the tools, agent loop, and manager all speak solely to
+`Sandbox`/`SandboxProvider`, so the *only* other touch points are one branch in
+`get_sandbox_provider()` and a `SANDBOX_PROVIDER` value (keep the heavy SDK import
+lazy, as e2b.py does). `tests/test_e2b_provider.py` is the template for a
+provider's own test; a new provider must also pass the on-disk git-auth assertion
+below.
 
 ### Git auth must never touch disk/argv/URL (`app/services/github.py`)
 
