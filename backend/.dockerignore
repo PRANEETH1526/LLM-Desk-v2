@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+_local_storage/
+*.db
+*.db-wal
+*.db-shm
+.env
+_alembic_scratch.db
+dev.db

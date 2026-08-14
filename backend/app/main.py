@@ -1,0 +1,102 @@
+"""FastAPI application factory.
+
+Wires config, logging, exception handling, and routers. Uses an async lifespan
+to (optionally) bootstrap the schema in dev/test. Production relies on Alembic.
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from contextlib import asynccontextmanager
+
+import structlog
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from app.config import get_settings
+from app.logging import configure_logging, get_logger
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    configure_logging(settings.log_level, settings.log_json)
+    log = get_logger("startup")
+    # Refuse to boot with insecure production configuration (HIGH-2 / HIGH-3).
+    from app.config import validate_production_security
+
+    validate_production_security(settings)
+    log.info("service.start", environment=settings.environment, app=settings.app_name)
+
+    # In dev/test we create tables on boot for convenience. Production migrates.
+    if settings.environment.lower() in {"development", "test"}:
+        from app.db.base import create_all
+
+        await create_all()
+    yield
+    log.info("service.stop")
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    configure_logging(settings.log_level, settings.log_json)
+
+    app = FastAPI(
+        title="Mobile AI Coding Agent — Backend",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    @app.middleware("http")
+    async def request_context(request: Request, call_next):
+        request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+        structlog.contextvars.clear_contextvars()
+        structlog.contextvars.bind_contextvars(
+            request_id=request_id,
+            method=request.method,
+            path=request.url.path,
+        )
+        log = get_logger("http")
+        start = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            log.exception("http.error")
+            raise
+        finally:
+            structlog.contextvars.unbind_contextvars("method", "path")
+        elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+        log.info("http.request", status_code=response.status_code, elapsed_ms=elapsed_ms)
+        response.headers["x-request-id"] = request_id
+        return response
+
+    # --- Routers ---
+    from app.api.routes import (
+        attachments,
+        auth,
+        credentials,
+        health,
+        messages,
+        sessions,
+    )
+
+    app.include_router(health.router)
+    app.include_router(auth.router, prefix="/auth")
+    app.include_router(credentials.router, prefix="/credentials")
+    app.include_router(sessions.router, prefix="/sessions")
+    app.include_router(messages.router)
+    app.include_router(attachments.router, prefix="/attachments")
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        get_logger("http").exception("unhandled")
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error"},
+        )
+
+    return app
+
+
+app = create_app()

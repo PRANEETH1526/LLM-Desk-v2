@@ -1,0 +1,15 @@
+[project]
+name = "mobile-coding-agent-backend"
+version = "0.1.0"
+description = "Backend for a mobile AI coding agent: BYOK model routing, GitHub-backed sandbox coding sessions, streaming chat."
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.setuptools]
+packages = ["app"]
