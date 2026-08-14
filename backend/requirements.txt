@@ -21,7 +21,8 @@ bcrypt>=4.1
 httpx>=0.27              # GitHub REST
 boto3>=1.34              # S3-compatible object storage
 litellm>=1.40           # model router (SDK mode) — imported lazily
-e2b-code-interpreter>=1.0  # sandbox orchestrator — imported lazily
+e2b-code-interpreter>=1.0  # sandbox orchestrator (E2B) — imported lazily
+docker>=7.1             # sandbox orchestrator (Docker) — imported lazily
 
 # --- Observability ---
 structlog>=24.1

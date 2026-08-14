@@ -108,6 +108,13 @@ def get_sandbox_provider() -> SandboxProvider:
         from app.sandbox.e2b import E2BSandboxProvider
 
         return E2BSandboxProvider()
+    if provider == "docker":
+        # One isolated container per session. A valid production provider
+        # (self-hosted, e.g. Oracle Cloud) — unlike "local", it is NOT blocked
+        # in production. The docker SDK is imported lazily inside the module.
+        from app.sandbox.docker import DockerSandboxProvider
+
+        return DockerSandboxProvider()
     if provider == "local":
         # The local provider runs shell/file ops on the host with no isolation.
         # Never allow it in production, even if misconfigured (HIGH-3).

@@ -59,15 +59,28 @@ class Settings(BaseSettings):
     # GitHub, so the whole flow runs offline. Never set in production.
     demo_repo_url: str | None = Field(default=None)
 
-    # --- Sandbox (E2B) ---
-    # "e2b" for real sandboxes, "local" for an in-process sandbox used by tests
-    # and offline dev.
+    # --- Sandbox ---
+    # "e2b" for E2B micro-VMs, "docker" for one container per session (the
+    # self-hosted production provider, e.g. Oracle Cloud), or "local" for an
+    # in-process sandbox used by tests and offline dev.
     sandbox_provider: str = Field(default="local")
     e2b_api_key: str | None = Field(default=None)
     e2b_template: str | None = Field(default=None)
     sandbox_idle_timeout_seconds: int = Field(default=600)  # 10 min
     sandbox_op_timeout_seconds: float = Field(default=120.0)
     sandbox_workdir: str = Field(default="/home/user/repo")
+
+    # --- Sandbox (Docker provider) ---
+    # Image each session's container is created from. Debian/Ubuntu-based images
+    # are assumed (coreutils `timeout`, apt for the one-time git install). Point
+    # this at a prebaked image with git + your repos' runtimes to skip the
+    # install-on-create step. Resource caps apply per container (defense in depth,
+    # since containers share the host kernel — unlike E2B micro-VMs).
+    sandbox_docker_image: str = Field(default="python:3.12-slim")
+    sandbox_docker_network: str = Field(default="bridge")  # needs egress for git
+    sandbox_docker_mem_limit: str = Field(default="1g")
+    sandbox_docker_pids_limit: int = Field(default=512)
+    sandbox_docker_cpus: float = Field(default=1.0)
 
     # --- GitHub ---
     github_api_base: str = Field(default="https://api.github.com")
