@@ -20,8 +20,9 @@ Two things are load-bearing here and mirror the other providers:
   echo the command (it can carry an auth header — MED-4 parity).
 
 Isolation note: containers share the host kernel (unlike E2B micro-VMs), so
-containers are created with dropped capabilities, ``no-new-privileges``, and
-pid/memory caps as defense in depth.
+containers are created with reduced capabilities (Docker's default set minus
+NET_RAW — full cap_drop breaks apt/pip/chown for the in-container build tooling),
+``no-new-privileges``, and pid/memory/cpu caps as defense in depth.
 
 The ``docker`` SDK is **synchronous/blocking**; the rest of the app is async, so
 every SDK call is offloaded with ``asyncio.to_thread`` to keep the event loop
@@ -273,7 +274,15 @@ class DockerSandboxProvider(SandboxProvider):
                 mem_limit=settings.sandbox_docker_mem_limit,
                 nano_cpus=int(settings.sandbox_docker_cpus * 1e9),
                 pids_limit=settings.sandbox_docker_pids_limit,
-                cap_drop=["ALL"],
+                # Docker's default capability set is already a curated, hardened
+                # subset (no SYS_ADMIN / SYS_PTRACE / NET_ADMIN). Keep it so normal
+                # dev tooling works: apt/dpkg, pip builds, and chmod/chown all need
+                # the default caps (CHOWN / DAC_OVERRIDE / FOWNER / SETUID / SETGID)
+                # even when running as root — cap_drop=ALL breaks them with EPERM.
+                # Drop only NET_RAW (raw sockets / packet crafting) as a low-cost
+                # extra. Stronger isolation for untrusted multi-tenant workloads
+                # would need gVisor / Kata / rootless — a Phase-2 consideration.
+                cap_drop=["NET_RAW"],
                 security_opt=["no-new-privileges:true"],
                 labels=labels,
                 tty=False,
