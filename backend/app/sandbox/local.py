@@ -15,6 +15,7 @@ import shutil
 import tempfile
 import uuid
 
+from app.config import get_settings
 from app.sandbox.base import (
     CommandResult,
     DirEntry,
@@ -22,6 +23,7 @@ from app.sandbox.base import (
     SandboxError,
     SandboxProvider,
     SandboxTimeout,
+    confine_to_root,
 )
 
 
@@ -119,13 +121,7 @@ class LocalSandbox(Sandbox):
         _LIVE[self.id] = self
 
     def _abs(self, rel_path: str) -> str:
-        # rel_path is already jailed by the tools layer, but re-confine to the
-        # host root as belt-and-suspenders.
-        candidate = os.path.abspath(os.path.join(self._root, rel_path))
-        root = self._root + os.sep
-        if candidate != self._root and not candidate.startswith(root):
-            raise SandboxError(f"Path escapes sandbox root: {rel_path!r}")
-        return candidate
+        return confine_to_root(self._root, rel_path, pathmod=os.path)
 
     async def run(
         self,
@@ -133,7 +129,7 @@ class LocalSandbox(Sandbox):
         timeout: float | None = None,
         env: dict[str, str] | None = None,
     ) -> CommandResult:
-        timeout = timeout or 120.0
+        timeout = timeout or get_settings().sandbox_op_timeout_seconds
         proc_env = None
         if env:
             proc_env = {**os.environ, **env}

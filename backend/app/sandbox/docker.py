@@ -45,6 +45,7 @@ from app.sandbox.base import (
     SandboxError,
     SandboxProvider,
     SandboxTimeout,
+    confine_to_root,
 )
 
 # Exit code coreutils `timeout` uses when it kills a command that ran too long.
@@ -73,14 +74,7 @@ class DockerSandbox(Sandbox):
         self.id = container.id
 
     def _abs(self, rel_path: str) -> str:
-        """Resolve a sandbox-relative path against the workdir and re-confine it
-        to the workdir root. The tools layer already jails user paths; this is
-        belt-and-suspenders (same posture as LocalSandbox._abs)."""
-        candidate = posixpath.normpath(posixpath.join(self._workdir, rel_path))
-        root = self._workdir.rstrip("/") + "/"
-        if candidate != self._workdir and not candidate.startswith(root):
-            raise SandboxError(f"Path escapes sandbox root: {rel_path!r}")
-        return candidate
+        return confine_to_root(self._workdir, rel_path)
 
     async def run(
         self,

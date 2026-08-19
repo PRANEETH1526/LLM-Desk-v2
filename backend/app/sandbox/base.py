@@ -1,11 +1,14 @@
 """Sandbox abstraction.
 
 The agent's tools operate against a ``Sandbox`` — an isolated filesystem +
-shell. Two providers implement it:
+shell. Three providers implement it:
 
 * ``LocalSandboxProvider`` — runs in a host temp directory; used by tests and
   offline dev. File ops go through Python (portable); only ``run`` shells out.
+  Never an isolation boundary, so never selected in production.
 * ``E2BSandboxProvider`` — real ephemeral E2B micro-VMs for production.
+* ``DockerSandboxProvider`` — one isolated container per session; a self-hosted
+  production provider (e.g. an Oracle Cloud VM running dockerd).
 
 All file-taking methods accept a path **relative to the sandbox root**; the
 caller (tools layer) is responsible for jailing user-supplied paths first via
@@ -16,7 +19,9 @@ operation is time-bounded so a hung sandbox can't wedge a session.
 from __future__ import annotations
 
 import abc
+import posixpath
 from dataclasses import dataclass
+from typing import Literal
 
 
 class SandboxError(Exception):
@@ -25,6 +30,22 @@ class SandboxError(Exception):
 
 class SandboxTimeout(SandboxError):
     pass
+
+
+def confine_to_root(root: str, rel_path: str, *, pathmod=posixpath) -> str:
+    """Resolve ``rel_path`` against ``root`` and reject anything that escapes it.
+
+    Shared by every provider's ``_abs`` so the path jail is defined once. The
+    tools layer already jails user paths (``app.security.paths``); this is
+    belt-and-suspenders, independent of the sandbox's own isolation. ``pathmod``
+    is ``posixpath`` for the container providers (E2B/Docker) and ``os.path`` for
+    the host-backed local provider.
+    """
+    candidate = pathmod.normpath(pathmod.join(root, rel_path))
+    root = root.rstrip(pathmod.sep)
+    if candidate != root and not candidate.startswith(root + pathmod.sep):
+        raise SandboxError(f"Path escapes sandbox root: {rel_path!r}")
+    return candidate
 
 
 @dataclass
@@ -41,7 +62,7 @@ class CommandResult:
 @dataclass
 class DirEntry:
     name: str
-    type: str  # "file" | "dir"
+    type: Literal["file", "dir"]
 
 
 class Sandbox(abc.ABC):

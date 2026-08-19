@@ -12,8 +12,6 @@ surface used here (``AsyncSandbox.create/connect``, ``.commands.run``,
 
 from __future__ import annotations
 
-import posixpath
-
 from app.config import get_settings
 from app.sandbox.base import (
     CommandResult,
@@ -22,6 +20,7 @@ from app.sandbox.base import (
     SandboxError,
     SandboxProvider,
     SandboxTimeout,
+    confine_to_root,
 )
 
 
@@ -47,7 +46,7 @@ class E2BSandbox(Sandbox):
         self.id = getattr(inner, "sandbox_id", None) or getattr(inner, "id", "e2b")
 
     def _abs(self, rel_path: str) -> str:
-        return posixpath.normpath(posixpath.join(self._workdir, rel_path))
+        return confine_to_root(self._workdir, rel_path)
 
     async def run(
         self,
