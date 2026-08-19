@@ -68,6 +68,35 @@ class ToolContext:
     record_diff: DiffRecorder | None = None
     op_timeout: float = 120.0
 
+    @classmethod
+    def for_session(
+        cls,
+        *,
+        sandbox: Any,
+        session: Any,
+        user: Any,
+        git_token: str | None,
+        settings: Any,
+        record_diff: DiffRecorder | None = None,
+    ) -> "ToolContext":
+        """Wire a session + user + settings into a tool context.
+
+        The single builder both the agent loop and the approval endpoint use, so
+        the two paths can't drift in how they populate a context. Arguments are
+        duck-typed (``Any``) to keep this tool-provider seam free of imports from
+        the db/config layers.
+        """
+        return cls(
+            sandbox=sandbox,
+            workdir=settings.sandbox_workdir,
+            repo_full_name=session.repo_full_name,
+            branch=session.branch,
+            git_token=git_token,
+            git_author_email=user.email,
+            record_diff=record_diff,
+            op_timeout=settings.sandbox_op_timeout_seconds,
+        )
+
 
 @runtime_checkable
 class ToolProvider(Protocol):

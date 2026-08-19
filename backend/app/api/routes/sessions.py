@@ -166,17 +166,14 @@ async def approve_diffs(
     if not pending:
         return ApproveResult(committed=False, detail="No pending changes to commit")
 
-    settings = get_settings()
     sandbox = await manager.acquire(db, session, git_token)
     provider = BuiltinToolProvider()
-    ctx = ToolContext(
+    ctx = ToolContext.for_session(
         sandbox=sandbox,
-        workdir=settings.sandbox_workdir,
-        repo_full_name=session.repo_full_name,
-        branch=session.branch,
+        session=session,
+        user=user,
         git_token=git_token,
-        git_author_email=user.email,
-        op_timeout=settings.sandbox_op_timeout_seconds,
+        settings=get_settings(),
     )
 
     commit = await provider.invoke("git_commit", {"message": payload.message}, ctx)

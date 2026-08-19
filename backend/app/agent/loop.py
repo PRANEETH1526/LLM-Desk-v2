@@ -106,15 +106,13 @@ class AgentRunner:
             await db.commit()
 
         settings = get_settings()
-        ctx = ToolContext(
+        ctx = ToolContext.for_session(
             sandbox=sandbox,
-            workdir=settings.sandbox_workdir,
-            repo_full_name=session.repo_full_name,
-            branch=session.branch,
+            session=session,
+            user=user,
             git_token=git_token,
-            git_author_email=user.email,
+            settings=settings,
             record_diff=record_diff,
-            op_timeout=settings.sandbox_op_timeout_seconds,
         )
 
         messages = await self._build_history(db, session_id)
