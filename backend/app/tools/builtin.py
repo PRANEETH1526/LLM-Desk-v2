@@ -15,6 +15,7 @@ from typing import Any
 from app.logging import get_logger
 from app.sandbox.base import SandboxError, SandboxTimeout
 from app.security.paths import PathEscapeError, relative_to_workdir
+from app.services import github
 from app.tools.base import ToolContext, ToolResult, ToolSpec
 
 log = get_logger("tools")
@@ -233,8 +234,6 @@ class BuiltinToolProvider:
     async def _tool_git_push(self, args, ctx: ToolContext) -> ToolResult:
         if not ctx.git_token:
             return ToolResult.error("No GitHub token available for push")
-        from app.services import github
-
         url = github.remote_url(ctx.repo_full_name)  # token-free
         auth = github.auth_env(ctx.git_token)  # token via env, not argv/disk
         push = await ctx.sandbox.run(

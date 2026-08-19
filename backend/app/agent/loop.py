@@ -22,13 +22,14 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.db.base import SessionLocal
-from app.db.models import Message, Session as SessionModel, ToolCall, User
+from app.db.models import Diff, Message, Session as SessionModel, ToolCall, User
 from app.logging import get_logger
 from app.services import credentials as cred_service
 from app.services.events import bus
 from app.services.model_router import (
     AssistantTurn,
     ModelRouterError,
+    ToolCallRequest,
     default_router,
 )
 from app.services.sandbox_manager import manager
@@ -92,8 +93,6 @@ class AgentRunner:
         sandbox = await manager.acquire(db, session, git_token)
 
         async def record_diff(path, before, after):
-            from app.db.models import Diff
-
             db.add(
                 Diff(
                     session_id=session_id,
@@ -275,8 +274,6 @@ def _assistant_msg(turn: AssistantTurn) -> dict:
 
 
 def _reconstruct_tool_calls(extra: dict | None):
-    from app.services.model_router import ToolCallRequest
-
     if not extra:
         return []
     return [
