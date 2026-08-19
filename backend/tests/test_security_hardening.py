@@ -57,7 +57,8 @@ def test_local_provider_blocked_in_production(monkeypatch):
     # get_sandbox_provider imports get_settings lazily from app.config.
     monkeypatch.setattr("app.config.get_settings",
                         lambda: _prod_settings(sandbox_provider="local"))
-    from app.sandbox.base import SandboxError, get_sandbox_provider
+    from app.sandbox import get_sandbox_provider
+    from app.sandbox.base import SandboxError
     with pytest.raises(SandboxError, match="not allowed in production"):
         get_sandbox_provider()
 
@@ -75,7 +76,7 @@ def test_startup_validation_passes_for_safe_prod():
 def test_local_provider_allowed_in_development(monkeypatch):
     monkeypatch.setattr("app.config.get_settings",
                         lambda: Settings(environment="development", sandbox_provider="local"))
-    from app.sandbox.base import get_sandbox_provider
+    from app.sandbox import get_sandbox_provider
     from app.sandbox.local import LocalSandboxProvider
     assert isinstance(get_sandbox_provider(), LocalSandboxProvider)
 

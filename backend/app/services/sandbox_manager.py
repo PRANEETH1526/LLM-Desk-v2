@@ -20,7 +20,8 @@ from sqlalchemy import select
 from app.config import get_settings
 from app.db.models import Diff, SandboxRun, Session as SessionModel
 from app.logging import get_logger
-from app.sandbox.base import Sandbox, SandboxError, get_sandbox_provider
+from app.sandbox import get_sandbox_provider
+from app.sandbox.base import Sandbox, SandboxError
 from app.services import github
 
 log = get_logger("sandbox_manager")

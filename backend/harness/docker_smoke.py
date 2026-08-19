@@ -49,7 +49,7 @@ def detail(msg: str) -> None:
 async def main() -> int:
     from app.config import get_settings
     from app.db.models import Session as SessionModel
-    from app.sandbox.base import get_sandbox_provider
+    from app.sandbox import get_sandbox_provider
     from app.services import github
     from app.services.sandbox_manager import SessionSandboxManager
     from app.tools.base import ToolContext
