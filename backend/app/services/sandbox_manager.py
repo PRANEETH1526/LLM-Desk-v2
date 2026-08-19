@@ -107,6 +107,8 @@ class SessionSandboxManager:
         if not force_new and session.id in self._live:
             return self._live[session.id]
 
+        settings = get_settings()
+
         # Try to reconnect to a still-running sandbox (fast path / same process).
         if not force_new:
             last_run = await db.scalar(
@@ -116,7 +118,6 @@ class SessionSandboxManager:
                 .limit(1)
             )
             if last_run is not None:
-                settings = get_settings()
                 reconnected = await self._provider.connect(
                     last_run.sandbox_id, workdir=settings.sandbox_workdir
                 )
@@ -125,7 +126,6 @@ class SessionSandboxManager:
                     return reconnected
 
         # Full (re)create: new sandbox, clone, reapply pending work.
-        settings = get_settings()
         sandbox = await self._provider.create(
             workdir=settings.sandbox_workdir,
             metadata={"session_id": session.id},
