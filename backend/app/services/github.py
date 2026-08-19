@@ -76,18 +76,6 @@ async def validate_token(token: str) -> tuple[bool, str | None]:
     return False, f"unexpected status {resp.status_code}"
 
 
-async def get_repo_default_branch(token: str, repo_full_name: str) -> str:
-    settings = get_settings()
-    resp = await _request_with_retry(
-        "GET", f"{settings.github_api_base}/repos/{repo_full_name}", token=token
-    )
-    if resp.status_code != 200:
-        raise GitHubError(
-            f"Could not read repo {repo_full_name}", status_code=resp.status_code
-        )
-    return resp.json().get("default_branch", "main")
-
-
 def remote_url(repo_full_name: str) -> str:
     """Token-FREE clone/push URL. Auth is supplied out-of-band via :func:`auth_env`
     so the PAT never appears in the URL, in ``.git/config`` on disk, or in the
