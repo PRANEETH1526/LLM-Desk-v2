@@ -15,10 +15,6 @@ import shutil
 import tempfile
 import uuid
 
-# Prefer a POSIX shell so command quoting matches the production (Linux) sandbox.
-# On Windows this resolves to Git Bash if installed.
-_BASH = shutil.which("bash")
-
 from app.sandbox.base import (
     CommandResult,
     DirEntry,
@@ -27,6 +23,88 @@ from app.sandbox.base import (
     SandboxProvider,
     SandboxTimeout,
 )
+
+
+def _is_wsl_bash_shim(path: str) -> bool:
+    """True for the Windows ``bash`` launchers that are NOT a POSIX shell.
+
+    ``C:\\Windows\\System32\\bash.exe`` is the WSL relay launcher and
+    ``…\\Microsoft\\WindowsApps\\bash.exe`` is the Store app-execution alias for
+    it. On a machine with no installed WSL distro these fail every command with
+    a cryptic ``WSL (… - Relay) ERROR: … execvpe(/bin/bash) failed`` instead of
+    running the command — so they must never be picked as our shell. We match on
+    the *immediate parent directory* (``System32`` / ``WindowsApps``), which is
+    what distinguishes them from Git for Windows' real ``bash.exe`` (whose parent
+    is ``bin``) — anchored to the parent so an unrelated install merely located
+    under such a path isn't misclassified.
+    """
+    parent = os.path.basename(os.path.dirname(os.path.normcase(path)))
+    return parent in (os.path.normcase("system32"), os.path.normcase("windowsapps"))
+
+
+def _resolve_bash() -> str | None:
+    """Locate a real POSIX ``bash`` explicitly, never trusting ambient PATH order.
+
+    On Windows, ``shutil.which("bash")`` frequently resolves to the WSL relay
+    shim in ``System32`` (or the Store alias) before Git for Windows' bash,
+    depending on how the shell that launched the process was set up. Selecting
+    that shim makes every sandbox command fail with an opaque WSL relay error.
+    We therefore skip those shims and hunt for Git for Windows' bash directly.
+    """
+    override = os.environ.get("LOCAL_SANDBOX_BASH")
+    if override and os.path.isfile(override):
+        return override
+    # A set-but-missing override (typo, moved install) falls through to normal
+    # detection so it degrades to the clear "no bash" error rather than a raw
+    # FileNotFoundError from create_subprocess_exec.
+
+    if os.name != "nt":
+        return shutil.which("bash")
+
+    candidates: list[str] = []
+
+    # 1. Git for Windows ships bash next to git. Derive its install root from
+    #    wherever ``git`` resolves (…\\Git\\cmd\\git.exe or
+    #    …\\Git\\mingw64\\bin\\git.exe -> …\\Git\\bin\\bash.exe).
+    git = shutil.which("git")
+    if git:
+        d = os.path.dirname(git)
+        # Walk up to the install root (the dir that contains ``bin``).
+        for _ in range(3):
+            candidates.append(os.path.join(d, "bin", "bash.exe"))
+            candidates.append(os.path.join(d, "usr", "bin", "bash.exe"))
+            d = os.path.dirname(d)
+
+    # 2. Well-known install locations.
+    for base in (
+        os.environ.get("ProgramW6432"),
+        os.environ.get("ProgramFiles"),
+        os.environ.get("ProgramFiles(x86)"),
+        r"C:\Program Files",
+        r"C:\Program Files (x86)",
+    ):
+        if base:
+            candidates.append(os.path.join(base, "Git", "bin", "bash.exe"))
+            candidates.append(os.path.join(base, "Git", "usr", "bin", "bash.exe"))
+
+    for c in candidates:
+        if not _is_wsl_bash_shim(c) and os.path.isfile(c):
+            return c
+
+    # 3. Last resort: any ``bash`` on PATH that is not a known shim.
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry:
+            continue
+        c = os.path.join(entry, "bash.exe")
+        if not _is_wsl_bash_shim(c) and os.path.isfile(c):
+            return c
+
+    return None
+
+
+# Prefer a POSIX shell so command quoting matches the production (Linux) sandbox.
+# On Windows this is Git for Windows' bash (the WSL launcher shim is excluded).
+_BASH = _resolve_bash()
 
 # Registry so ``connect`` can reattach to a still-alive local sandbox within the
 # same process (mirrors E2B's reconnect semantics for the resume flow).
@@ -68,6 +146,17 @@ class LocalSandbox(Sandbox):
                 env=proc_env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+            )
+        elif os.name == "nt":
+            # No real POSIX bash found. Falling through to cmd.exe would run the
+            # WSL relay shim on any ``bash …`` command and fail with an opaque
+            # "WSL (… - Relay) ERROR" — name the actual missing dependency instead.
+            raise SandboxError(
+                "The local sandbox needs a POSIX shell, but no Git for Windows "
+                "'bash.exe' was found (only the WSL launcher shim, which fails "
+                "without an installed Linux distro). Install Git for Windows "
+                "(https://git-scm.com/download/win) or set LOCAL_SANDBOX_BASH to "
+                "your bash.exe path."
             )
         else:  # pragma: no cover - platform-dependent fallback
             proc = await asyncio.create_subprocess_shell(
