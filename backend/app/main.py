@@ -48,6 +48,26 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    # CORS: a browser-based client (e.g. the Flutter web build) is served from a
+    # different origin than the API, so it needs CORS to call it and to read the
+    # SSE stream. Permissive only in dev/test; production must set explicit
+    # origins via CORS_ALLOW_ORIGINS (comma-separated) or browsers are blocked.
+    from fastapi.middleware.cors import CORSMiddleware
+
+    if settings.environment.lower() in {"development", "test"}:
+        allow_origins = ["*"]
+    else:
+        allow_origins = [o.strip() for o in settings.cors_allow_origins.split(",") if o.strip()]
+    if allow_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=allow_origins,
+            allow_credentials=False,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["x-request-id"],
+        )
+
     @app.middleware("http")
     async def request_context(request: Request, call_next):
         request_id = request.headers.get("x-request-id") or str(uuid.uuid4())

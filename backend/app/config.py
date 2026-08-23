@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     jwt_secret_key: str = Field(default=INSECURE_JWT_DEFAULT)
     jwt_algorithm: str = Field(default="HS256")
     access_token_expire_minutes: int = Field(default=60 * 24)  # 24h
+    # Comma-separated allowed origins for CORS in non-dev environments. Dev/test
+    # allow all origins; production must list explicit origins here (empty =
+    # browsers blocked, native clients unaffected).
+    cors_allow_origins: str = Field(default="")
 
     # --- Model router (LiteLLM) ---
     # "litellm" for real BYOK model calls, "mock" for a deterministic offline
