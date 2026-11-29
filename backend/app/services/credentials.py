@@ -31,6 +31,7 @@ async def create_credential(
     provider_name: str,
     secret: str,
     label: str = "default",
+    models: list[str] | None = None,
 ) -> Credential:
     cred = Credential(
         user_id=user_id,
@@ -38,6 +39,7 @@ async def create_credential(
         provider_name=provider_name.lower().strip(),
         encrypted_secret=get_cipher().encrypt(secret),
         label=label,
+        models=models or None,
     )
     db.add(cred)
     await db.commit()

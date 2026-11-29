@@ -79,7 +79,8 @@ class AgentRunner:
             raise RuntimeError(
                 f"No stored API key for provider '{session.model_provider}'"
             )
-        _, llm_key = llm
+        llm_cred, llm_key = llm
+        api_base = llm_cred.label if (llm_cred.label and llm_cred.label.startswith("http")) else None
         git = await cred_service.find_secret(
             db, user_id=user.id, kind="git_host", provider_name="github"
         )
@@ -121,15 +122,19 @@ class AgentRunner:
             async def on_token(text: str):
                 await bus.publish(session_id, "token", {"text": text})
 
+            stream_kwargs = {
+                "provider": session.model_provider,
+                "model": session.model_name,
+                "api_key": llm_key,
+                "messages": messages,
+                "tools": tools,
+                "on_token": on_token,
+            }
+            if api_base:
+                stream_kwargs["api_base"] = api_base
+
             try:
-                turn: AssistantTurn = await self.router.stream(
-                    provider=session.model_provider,
-                    model=session.model_name,
-                    api_key=llm_key,
-                    messages=messages,
-                    tools=tools,
-                    on_token=on_token,
-                )
+                turn: AssistantTurn = await self.router.stream(**stream_kwargs)
             except ModelRouterError as exc:
                 raise RuntimeError(str(exc)) from exc
 

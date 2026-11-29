@@ -102,9 +102,21 @@ def auth_env(token: str | None) -> dict[str, str]:
         return {}
     basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
     return {
-        "GIT_CONFIG_COUNT": "1",
+        # Never let git block on an interactive credential prompt: on an auth
+        # failure (bad/expired/wrong-scope PAT) git must fail fast, not hang until
+        # the sandbox op timeout and surface a confusing "timed out". Two things
+        # are needed to guarantee that across platforms:
+        #   * GIT_TERMINAL_PROMPT=0 disables the terminal username/password prompt.
+        #   * Overriding credential.helper to empty disables any configured helper
+        #     (e.g. Git Credential Manager on Windows dev hosts) that would
+        #     otherwise pop a GUI and block. The Authorization header above is what
+        #     actually authenticates, so clearing the helper never affects success.
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": "2",
         "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
         "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
+        "GIT_CONFIG_KEY_1": "credential.helper",
+        "GIT_CONFIG_VALUE_1": "",
     }
 
 

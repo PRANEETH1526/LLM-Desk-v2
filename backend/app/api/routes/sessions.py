@@ -160,11 +160,22 @@ async def approve_diffs(
 
     pending = list(
         await db.scalars(
-            select(Diff).where(Diff.session_id == session_id, Diff.applied.is_(False))
+            select(Diff)
+            .where(Diff.session_id == session_id, Diff.applied.is_(False))
+            .order_by(Diff.created_at)
         )
     )
     if not pending:
         return ApproveResult(committed=False, detail="No pending changes to commit")
+
+    # The approved file set, de-duplicated (a file written several times during
+    # the run has one diff row per write). Only these paths are committed, so
+    # anything else the sandbox accumulated — build artifacts from run_shell,
+    # editor backups — stays out of the commit.
+    approved_paths: list[str] = []
+    for d in pending:
+        if d.file_path not in approved_paths:
+            approved_paths.append(d.file_path)
 
     sandbox = await manager.acquire(db, session, git_token)
     provider = BuiltinToolProvider()
@@ -176,7 +187,9 @@ async def approve_diffs(
         settings=get_settings(),
     )
 
-    commit = await provider.invoke("git_commit", {"message": payload.message}, ctx)
+    commit = await provider.invoke(
+        "git_commit", {"message": payload.message, "paths": approved_paths}, ctx
+    )
     if not commit.ok:
         raise HTTPException(status_code=409, detail=commit.output.get("error", "commit failed"))
     commit_sha = commit.output["commit_sha"]
@@ -189,11 +202,9 @@ async def approve_diffs(
         if not push.ok:
             push_detail = push.output.get("error")
 
-    files = []
     for d in pending:
         d.applied = True
         d.commit_sha = commit_sha
-        files.append(d.file_path)
     session.last_commit_sha = commit_sha
     await db.commit()
 
@@ -201,7 +212,7 @@ async def approve_diffs(
         committed=True,
         commit_sha=commit_sha,
         pushed=pushed,
-        files=files,
+        files=approved_paths,
         detail=push_detail,
     )
 

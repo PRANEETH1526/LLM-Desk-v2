@@ -44,10 +44,87 @@ class ModelRouterError(Exception):
     pass
 
 
+_STANDARD_OFFICIAL_HOSTS = {
+    "openai": "api.openai.com",
+    "anthropic": "api.anthropic.com",
+    "gemini": "generativelanguage.googleapis.com",
+    "groq": "api.groq.com",
+    "mistral": "api.mistral.ai",
+    "deepseek": "api.deepseek.com",
+    "openrouter": "openrouter.ai",
+}
+
+
+def _clean_error_message(exc: Exception) -> str:
+    raw = str(exc)
+    # If the message contains large HTML chunks
+    if "<!DOCTYPE" in raw or "<html" in raw.lower():
+        import re
+        status_match = re.search(r"(\d{3})\s+([A-Za-z ]+)", raw)
+        status_info = f" ({status_match.group(1)} {status_match.group(2)})" if status_match else ""
+        return f"Provider endpoint returned an HTTP error{status_info}. Please check your API key, model selection, or endpoint URL."
+
+    import re
+    msg_match = re.search(r"['\"]message['\"]\s*:\s*['\"]([^'\"]{3,250})['\"]", raw)
+    if msg_match:
+        msg = msg_match.group(1).strip()
+        if msg:
+            return msg
+
+    # Remove raw python byte string wraps like b'{...}'
+    if "b'{" in raw or 'b"{"' in raw:
+        json_match = re.search(r"b'(\{.*?\})'", raw, re.DOTALL) or re.search(r'b"(\{.*?\})"', raw, re.DOTALL)
+        if json_match:
+            try:
+                import json
+                parsed = json.loads(json_match.group(1).replace("\\n", "\n").replace('\\"', '"'))
+                if "error" in parsed:
+                    err = parsed["error"]
+                    if isinstance(err, dict) and "message" in err:
+                        return str(err["message"])
+                    return str(err)
+            except Exception:
+                pass
+    if raw.startswith("Model call failed: "):
+        raw = raw.replace("Model call failed: ", "", 1)
+    if len(raw) > 280:
+        return raw[:277] + "..."
+    return raw
+
+
 def _qualified_model(provider: str, model: str) -> str:
-    if "/" in model:
-        return model
-    return f"{provider}/{model}"
+    p = provider.lower().strip()
+    m = model.strip()
+
+    # If the model already starts with the provider namespace, e.g. "openrouter/anthropic/..."
+    if m.startswith(f"{p}/"):
+        return m
+
+    if p in {"openai_compatible", "custom", "custom_openai"}:
+        if m.startswith("openai/"):
+            return m
+        return f"openai/{m}"
+
+    if p == "openrouter":
+        return f"openrouter/{m}"
+    if p == "ollama":
+        return f"ollama/{m}"
+    if p == "groq":
+        return f"groq/{m}"
+    if p == "mistral":
+        return f"mistral/{m}"
+    if p == "deepseek":
+        return f"deepseek/{m}"
+    if p == "gemini":
+        return f"gemini/{m}"
+    if p == "openai":
+        return f"openai/{m}"
+    if p == "anthropic":
+        return f"anthropic/{m}"
+
+    if "/" in m:
+        return m
+    return f"{p}/{m}"
 
 
 class ModelRouter:
@@ -62,6 +139,7 @@ class ModelRouter:
         messages: list[dict],
         tools: list[dict] | None = None,
         on_token: TokenCallback | None = None,
+        api_base: str | None = None,
     ) -> AssistantTurn:
         try:
             import litellm  # lazy: heavy import, only needed for real calls
@@ -71,14 +149,22 @@ class ModelRouter:
             ) from exc
 
         settings = get_settings()
+        p = provider.lower().strip()
         kwargs: dict[str, Any] = {
-            "model": _qualified_model(provider, model),
+            "model": _qualified_model(p, model),
             "messages": messages,
             "api_key": api_key,
             "stream": True,
             "timeout": settings.llm_request_timeout_seconds,
             "num_retries": settings.llm_max_retries,
         }
+
+        # Only pass api_base if it is a truly custom URL or custom/ollama provider
+        if api_base and api_base.strip() and api_base.strip() != "default":
+            host = _STANDARD_OFFICIAL_HOSTS.get(p)
+            if not host or host not in api_base:
+                kwargs["api_base"] = api_base.strip()
+
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
@@ -112,7 +198,8 @@ class ModelRouter:
                         if getattr(fn, "arguments", None):
                             slot["args"] += fn.arguments
         except Exception as exc:
-            raise ModelRouterError(f"Model call failed: {exc}") from exc
+            clean = _clean_error_message(exc)
+            raise ModelRouterError(clean) from exc
 
         return _assemble_turn(content_parts, tool_acc, finish_reason)
 
@@ -126,7 +213,7 @@ class MockModelRouter:
     """
 
     async def stream(
-        self, *, provider, model, api_key, messages, tools=None, on_token=None
+        self, *, provider, model, api_key, messages, tools=None, on_token=None, **kwargs
     ) -> AssistantTurn:
         last = messages[-1] if messages else {"role": "user", "content": ""}
         if last.get("role") == "tool":

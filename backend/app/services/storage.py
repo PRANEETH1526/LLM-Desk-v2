@@ -56,7 +56,10 @@ class S3Storage(StorageProvider):
 
         return boto3.client(
             "s3",
-            endpoint_url=self._settings.s3_endpoint_url,
+            # A blank endpoint must fall back to boto3's default (AWS S3). Passing
+            # an empty string is NOT the same as None — botocore would try to use
+            # "" as the endpoint and fail — so coerce blank/whitespace to None.
+            endpoint_url=(self._settings.s3_endpoint_url or "").strip() or None,
             region_name=self._settings.s3_region,
             aws_access_key_id=self._settings.s3_access_key_id,
             aws_secret_access_key=self._settings.s3_secret_access_key,

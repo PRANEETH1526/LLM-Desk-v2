@@ -11,6 +11,7 @@ Stream<SseEvent> openSse(String url, Map<String, String> headers) {
   final controller = StreamController<SseEvent>();
   final client = HttpClient();
   final parser = SseParser();
+  var cancelled = false;
 
   Future<void> run() async {
     try {
@@ -20,31 +21,36 @@ Stream<SseEvent> openSse(String url, Map<String, String> headers) {
       final resp = await req.close();
       if (resp.statusCode != 200) {
         final body = await resp.transform(utf8.decoder).join();
-        controller.add(SseEvent('error',
-            {'message': 'HTTP ${resp.statusCode}: ${body.trim()}'}, null));
-        await controller.close();
-        client.close(force: true);
+        if (!controller.isClosed) {
+          controller.add(SseEvent('error',
+              {'message': 'HTTP ${resp.statusCode}: ${body.trim()}'}, null));
+        }
         return;
       }
       await for (final chunk in resp.transform(utf8.decoder)) {
+        if (cancelled) return;
         for (final ev in parser.add(chunk)) {
+          if (controller.isClosed) return;
           controller.add(ev);
-          if (ev.event == 'done') {
-            await controller.close();
-            client.close(force: true);
-            return;
-          }
+          if (ev.event == 'done') return;
         }
       }
-      await controller.close();
     } catch (e) {
-      controller.add(SseEvent('error', {'message': e.toString()}, null));
-      await controller.close();
+      if (!cancelled && !controller.isClosed) {
+        controller.add(SseEvent('error', {'message': e.toString()}, null));
+      }
     } finally {
       client.close(force: true);
+      if (!controller.isClosed) await controller.close();
     }
   }
 
   controller.onListen = run;
+  // Listener went away (widget disposed, navigation): abort the request so the
+  // agent stream isn't consumed with no consumer.
+  controller.onCancel = () {
+    cancelled = true;
+    client.close(force: true);
+  };
   return controller.stream;
 }

@@ -16,9 +16,8 @@ The repo has two parts:
 
 - **`backend/`** — the substantive work. Python 3.12+ / FastAPI, fully async.
   Almost all development happens here.
-- **root (`lib/`, `android/`, `ios/`, …)** — a Flutter mobile client shell.
-  Secondary; the backend is the source of truth for behavior. The backend README
-  describes the mobile UI as out of scope.
+- **root (`lib/`, `android/`, `ios/`, …)** — the Flutter mobile client.
+  Secondary; the backend is the source of truth for behavior.
 
 **Read `backend/README.md` first** — it is thorough and current (architecture
 table, env vars, API map, design notes, Definition-of-Done status).
@@ -42,6 +41,9 @@ pip install -r requirements.txt
 | End-to-end flow test | `pytest tests/test_integration_e2e.py -q` |
 | Apply DB migrations | `alembic upgrade head` |
 | New migration (autogenerate) | `alembic revision --autogenerate -m "msg"` |
+| Check models vs. migrations | `alembic check` (also enforced by `tests/test_migrations.py`) |
+| Docker provider, real-daemon tier | `pytest tests/test_docker_provider.py -q` (skips without a daemon) |
+| Live Docker smoke | `SANDBOX_PROVIDER=docker python -m harness.docker_smoke` |
 | Run the API server | `uvicorn app.main:app --port 8000` (interactive docs at `/docs`) |
 
 `pytest` is configured with `asyncio_mode = "auto"` (in `pyproject.toml`), so
@@ -56,8 +58,14 @@ python -m harness.demo_setup     # creates a local bare git repo, prints env var
 python -m harness.cli --attach-demo-image   # drives the full flow, ends with [DONE]
 ```
 
-**Flutter shell** (from repo root): `flutter pub get`, `flutter run`,
+**Flutter client** (from repo root): `flutter pub get`, `flutter run`,
 `flutter test`, `flutter analyze` (lints via `analysis_options.yaml`).
+
+`dart run tool/agent_smoke.dart [baseUrl]` drives the **real client code**
+(`lib/agent/*`) against a live backend on the Dart VM — same `dart:io` networking
+and SSE parsing an Android/iOS build uses, minus the GUI. It covers auth → BYOK →
+session → attachment upload → streamed tool events → diff → approve, so it is the
+fastest way to check a client change against the actual API.
 
 ## Architecture — the parts that span multiple files
 
@@ -72,7 +80,8 @@ before changing behavior.
 `.env.example`. Three axes swap implementations by env var with no code change:
 
 - `MODEL_ROUTER` — `litellm` (real BYOK calls) vs `mock` (deterministic offline agent)
-- `SANDBOX_PROVIDER` — `e2b` (prod micro-VMs) vs `local` (in-process, dev/CI only)
+- `SANDBOX_PROVIDER` — `e2b` (prod micro-VMs) vs `docker` (prod, self-hosted, one
+  container per session) vs `local` (in-process, dev/CI only)
 - `STORAGE_PROVIDER` — `s3`/MinIO vs `local`
 
 `validate_production_security()` fails startup fast on insecure prod config
@@ -91,15 +100,18 @@ validation *and* `get_sandbox_provider()`).
   `connect(sandbox_id, workdir)` for reconnect-on-resume (default returns `None` →
   caller recreates).
 
-Two implementations: `local.py` (host temp dir, portable Python file ops, shells
-out via bash) and `e2b.py` (E2B async SDK, lazily imported). `get_sandbox_provider()`
-selects between them. **A new provider (e.g. Docker) implements only this
-interface** — the tools, agent loop, and manager all speak solely to
-`Sandbox`/`SandboxProvider`, so the *only* other touch points are one branch in
-`get_sandbox_provider()` and a `SANDBOX_PROVIDER` value (keep the heavy SDK import
-lazy, as e2b.py does). `tests/test_e2b_provider.py` is the template for a
-provider's own test; a new provider must also pass the on-disk git-auth assertion
-below.
+Three implementations: `local.py` (host temp dir, portable Python file ops, shells
+out via bash), `e2b.py` (E2B async SDK, lazily imported), and `docker.py` (one
+container per session via the blocking docker SDK, every call offloaded with
+`asyncio.to_thread`; commands wrapped in coreutils `timeout`; file I/O via tar
+archives). `get_sandbox_provider()` in `app/sandbox/__init__.py` selects between
+them. **A new provider implements only this interface**: the tools, agent loop,
+and manager all speak solely to `Sandbox`/`SandboxProvider`, so the *only* other
+touch points are one branch in `get_sandbox_provider()` and a `SANDBOX_PROVIDER`
+value (keep the heavy SDK import lazy, as e2b.py and docker.py do).
+`tests/test_docker_provider.py` is the template for a provider's own test: a
+fake-SDK tier that always runs, plus a real-backend tier that `skipif`s cleanly
+and includes the on-disk git-auth assertion below.
 
 ### Git auth must never touch disk/argv/URL (`app/services/github.py`)
 
@@ -136,6 +148,18 @@ via an injected `record_diff` recorder instead of committing. `git_commit` /
 `POST /sessions/{id}/approve`. This "never auto-commit" invariant is core — do not
 add commit/push into the autonomous path.
 
+**Scope of an approved commit.** `git_commit` *requires* a `paths` argument (the
+approved `diffs` rows, passed by the approve route) and commits only those paths:
+`git -c core.hooksPath=/dev/null --literal-pathspecs add -- <paths>` then
+`commit --only -- <paths>`. Three things are load-bearing and must not be
+loosened: no `git add -A` on the commit path (it committed `run_shell` debris —
+the bug this replaced), hooks disabled (a `pre-commit` hook can stage extra files
+into the commit, and `run_shell` can write one), and `--literal-pathspecs` (a
+filename like `[ab].txt` would otherwise act as a glob). `_tool_git_diff`'s
+`git add -A -N` is intent-to-add only, so new files appear in the diff — that one
+is correct and stays. `tests/test_approval_scope.py` fails on every one of these
+if reverted.
+
 ### Tool provider seam (`app/tools/base.py`, `registry.py`) — MCP-ready
 
 The agent loop (`app/agent/loop.py`) never calls concrete tools; it talks to
@@ -168,4 +192,6 @@ seam exists; MCP itself is intentionally not built.
   `backend/.env.example` is tracked. Never commit `.env`, `.venv/`, `*.db`, or
   local storage dirs — both the root and `backend/.gitignore` guard these.
 - In `development`/`test` the app creates tables on boot for convenience;
-  production relies on Alembic migrations only.
+  production relies on Alembic migrations only. Every model change therefore
+  needs an autogenerated, reviewed migration; `tests/test_migrations.py` fails
+  when models and migrations drift.

@@ -104,7 +104,11 @@ async def test_git_flow(sandbox, registry):
     assert r.ok
     assert "hello.txt" in r.output["diff"]
 
-    r = await registry.invoke("git_commit", {"message": "add hello"}, ctx)
+    # git_commit takes the approved paths; see tests/test_approval_scope.py for
+    # the invariant that nothing outside them is ever committed.
+    r = await registry.invoke(
+        "git_commit", {"message": "add hello", "paths": ["hello.txt"]}, ctx
+    )
     assert r.ok, r.output
     assert len(r.output["commit_sha"]) >= 7
 

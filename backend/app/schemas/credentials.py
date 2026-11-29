@@ -16,6 +16,10 @@ from pydantic import BaseModel, Field
 class CredentialKind(str, Enum):
     llm_provider = "llm_provider"
     git_host = "git_host"
+    # Remote compute the user connects for heavier/long-running tasks (e.g. an
+    # Oracle Free Cloud sandbox). provider_name = "oracle"; label holds the
+    # endpoint URL, secret holds the access token.
+    compute_host = "compute_host"
 
 
 class CredentialCreate(BaseModel):

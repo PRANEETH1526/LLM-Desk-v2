@@ -5,6 +5,10 @@ git_diff, git_commit, git_push. Every file path is jailed to the session workdir
 before touching the sandbox (defense in depth). File-mutating tools record a
 proposed diff via the injected recorder so the approval flow can commit later —
 they never commit on their own.
+
+``git_commit`` commits exactly the paths it is given (the approved diffs) with
+repository hooks disabled, so an approved commit can only ever contain reviewed
+files. See :func:`BuiltinToolProvider._tool_git_commit`.
 """
 
 from __future__ import annotations
@@ -21,6 +25,47 @@ from app.tools.base import ToolContext, ToolResult, ToolSpec
 log = get_logger("tools")
 
 _MAX_FILE_BYTES = 512 * 1024  # cap read/write payloads fed to the model
+
+# Git-level options used by the approval commit. Both are load-bearing for the
+# "only approved content is committed" invariant:
+#
+# * ``core.hooksPath`` pointing at a non-directory disables every repository
+#   hook. Without it a ``pre-commit`` hook can ``git add`` extra files into the
+#   commit being created, and the agent can install one through ``run_shell``
+#   (``.git/hooks/pre-commit``, or ``core.hooksPath`` aimed at a tracked
+#   directory) — unreviewed content in an approved commit. Verified both ways on
+#   git 2.45: with a hook the commit gains the hook's file, with this override it
+#   does not. ``/dev/null`` is not a directory on Linux and does not exist on
+#   Windows, so hook lookup fails on both.
+# * ``--literal-pathspecs`` makes each approved path a literal filename rather
+#   than a glob, so a file named e.g. ``[ab].txt`` cannot widen the commit.
+_GIT_SAFE_OPTS = "-c core.hooksPath=/dev/null"
+_LITERAL = "--literal-pathspecs"
+
+
+def _normalize_commit_paths(raw: Any, workdir: str) -> list[str]:
+    """Jail and de-duplicate the approved paths for a commit.
+
+    Raises :class:`PathEscapeError` (traversal) or :class:`ValueError` (anything
+    that must never be committed) so the caller can report a precise reason.
+    """
+    if not isinstance(raw, (list, tuple)) or not raw:
+        raise ValueError(
+            "git_commit requires 'paths': the approved files to commit. "
+            "Commits are limited to the files the user reviewed."
+        )
+    paths: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("Approved paths must be non-empty strings")
+        rel = relative_to_workdir(workdir, item)  # re-jail: defense in depth
+        if rel == ".":
+            raise ValueError("Refusing to commit the whole working directory")
+        if rel == ".git" or rel.startswith(".git/"):
+            raise ValueError(f"Refusing to commit a path inside .git: {item!r}")
+        if rel not in paths:
+            paths.append(rel)
+    return paths
 
 
 class BuiltinToolProvider:
@@ -94,13 +139,24 @@ class BuiltinToolProvider:
             ),
             ToolSpec(
                 name="git_commit",
-                description="Stage all changes and create a commit (approval-gated).",
+                description=(
+                    "Commit exactly the given approved files (approval-gated). "
+                    "Anything else in the working tree is left uncommitted."
+                ),
                 parameters={
                     "type": "object",
                     "properties": {
-                        "message": {"type": "string", "description": "Commit message"}
+                        "message": {"type": "string", "description": "Commit message"},
+                        "paths": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": (
+                                "Repo-relative paths the user approved. Required: "
+                                "only these files are committed."
+                            ),
+                        },
                     },
-                    "required": ["message"],
+                    "required": ["message", "paths"],
                 },
             ),
             ToolSpec(
@@ -150,6 +206,13 @@ class BuiltinToolProvider:
 
     async def _tool_write_file(self, args, ctx: ToolContext) -> ToolResult:
         rel = relative_to_workdir(ctx.workdir, args["path"])
+        # The path jail stops traversal out of the workdir, but `.git` lives
+        # inside it. Writing there is never a legitimate source edit and is how a
+        # hook or a rewritten remote would be planted, so refuse it outright.
+        if rel == ".git" or rel.startswith(".git/"):
+            return ToolResult.error(
+                "Refusing to write inside .git — source files only"
+            )
         new_content = args["content"]
         if len(new_content.encode("utf-8")) > _MAX_FILE_BYTES:
             return ToolResult.error("File content exceeds size limit")
@@ -206,29 +269,88 @@ class BuiltinToolProvider:
         )
 
     async def _tool_git_commit(self, args, ctx: ToolContext) -> ToolResult:
+        """Commit ONLY the approved paths.
+
+        This used to run ``git add -A``, which staged whatever happened to be in
+        the working tree — build artifacts from ``run_shell``, editor backups, a
+        stray credential file — and committed them alongside the diff the user
+        actually approved. Staging the approved paths explicitly keeps the
+        approval gate meaningful: the commit contains the reviewed files and
+        nothing else.
+
+        ``--only`` restricts the commit to the named paths even if the agent
+        staged other files itself (``run_shell`` can call ``git add``); those
+        stay staged and uncommitted.
+        """
         message = args["message"]
-        # Configure identity locally for this repo.
-        await ctx.sandbox.run(
-            f"git config user.name {shlex.quote(ctx.git_author_name)}", timeout=ctx.op_timeout
+        try:
+            paths = _normalize_commit_paths(args.get("paths"), ctx.workdir)
+        except PathEscapeError:
+            raise  # handled by invoke() -> "Path rejected: ..."
+        except ValueError as exc:
+            return ToolResult.error(str(exc))
+
+        quoted = " ".join(shlex.quote(p) for p in paths)
+
+        # Fail before touching git if an approved path is gone (e.g. a later
+        # run_shell deleted it): `git add` would abort with a bare "pathspec did
+        # not match any files". One command instead of one probe per path.
+        probe = await ctx.sandbox.run(
+            f'for p in {quoted}; do [ -e "$p" ] || printf "%s\\n" "$p"; done',
+            timeout=ctx.op_timeout,
         )
-        await ctx.sandbox.run(
-            f"git config user.email {shlex.quote(ctx.git_author_email)}", timeout=ctx.op_timeout
+        missing = [line.strip() for line in probe.stdout.splitlines() if line.strip()]
+        if missing:
+            return ToolResult.error(
+                "Approved files are no longer present in the sandbox: "
+                + ", ".join(missing),
+                missing=missing,
+            )
+
+        add = await ctx.sandbox.run(
+            f"git {_GIT_SAFE_OPTS} {_LITERAL} add -- {quoted}", timeout=ctx.op_timeout
         )
-        await ctx.sandbox.run("git add -A", timeout=ctx.op_timeout)
+        if add.exit_code != 0:
+            # Most common cause: an approved path is covered by .gitignore. We do
+            # not force-add it — silently tracking an ignored file is worse than
+            # a clear failure the user can act on.
+            return ToolResult.error(
+                f"git add failed for the approved paths: {add.stderr or add.stdout}",
+                stdout=add.stdout,
+                stderr=add.stderr,
+            )
+
+        # Identity is passed per-invocation rather than written into .git/config:
+        # one less mutation of the repo, and it cannot be overwritten by the agent.
+        identity = (
+            f"-c user.name={shlex.quote(ctx.git_author_name)} "
+            f"-c user.email={shlex.quote(ctx.git_author_email)}"
+        )
         commit = await ctx.sandbox.run(
-            f"git commit -m {shlex.quote(message)}", timeout=ctx.op_timeout
+            f"git {_GIT_SAFE_OPTS} {identity} {_LITERAL} commit --only "
+            f"-m {shlex.quote(message)} -- {quoted}",
+            timeout=ctx.op_timeout,
         )
         if commit.exit_code != 0:
+            combined = commit.stderr or commit.stdout
+            if "nothing to commit" in combined.lower():
+                return ToolResult.error(
+                    "Nothing to commit: the approved files match the last commit "
+                    "already.",
+                    stdout=commit.stdout,
+                    stderr=commit.stderr,
+                )
             return ToolResult.error(
-                f"git commit failed: {commit.stderr or commit.stdout}",
+                f"git commit failed: {combined}",
                 stdout=commit.stdout,
                 stderr=commit.stderr,
             )
         sha = await ctx.sandbox.run("git rev-parse HEAD", timeout=ctx.op_timeout)
         commit_sha = sha.stdout.strip()
         return ToolResult.success(
-            display=f"committed {commit_sha[:8]}",
+            display=f"committed {commit_sha[:8]} ({len(paths)} file(s))",
             commit_sha=commit_sha,
+            paths=paths,
         )
 
     async def _tool_git_push(self, args, ctx: ToolContext) -> ToolResult:

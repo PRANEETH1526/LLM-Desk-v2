@@ -95,25 +95,37 @@ def create_app() -> FastAPI:
     from app.api.routes import (
         attachments,
         auth,
+        chat,
         credentials,
         health,
         messages,
+        providers,
         sessions,
     )
 
     app.include_router(health.router)
     app.include_router(auth.router, prefix="/auth")
     app.include_router(credentials.router, prefix="/credentials")
+    app.include_router(providers.router, prefix="/providers")
     app.include_router(sessions.router, prefix="/sessions")
     app.include_router(messages.router)
+    app.include_router(chat.router)
     app.include_router(attachments.router, prefix="/attachments")
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
         get_logger("http").exception("unhandled")
+        # In production the detail is deliberately opaque so internal errors never
+        # leak stack/context to clients. In development/test we surface the real
+        # exception type + message — otherwise a bare "Internal server error" on
+        # the client is undebuggable without tailing the server logs.
+        if settings.is_production:
+            detail = "Internal server error"
+        else:
+            detail = f"{type(exc).__name__}: {exc}"
         return JSONResponse(
             status_code=500,
-            content={"detail": "Internal server error"},
+            content={"detail": detail},
         )
 
     return app

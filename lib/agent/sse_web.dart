@@ -13,6 +13,8 @@ import 'sse_common.dart';
 Stream<SseEvent> openSse(String url, Map<String, String> headers) {
   final controller = StreamController<SseEvent>();
   final parser = SseParser();
+  var cancelled = false;
+  web.ReadableStreamDefaultReader? reader;
 
   Future<void> run() async {
     try {
@@ -24,40 +26,49 @@ Stream<SseEvent> openSse(String url, Map<String, String> headers) {
           .toDart;
       if (resp.status != 200) {
         final body = (await resp.text().toDart).toDart;
-        controller.add(SseEvent(
-            'error', {'message': 'HTTP ${resp.status}: ${body.trim()}'}, null));
-        await controller.close();
+        if (!controller.isClosed) {
+          controller.add(SseEvent('error',
+              {'message': 'HTTP ${resp.status}: ${body.trim()}'}, null));
+        }
         return;
       }
       final body = resp.body;
-      if (body == null) {
-        await controller.close();
-        return;
-      }
-      final reader = body.getReader() as web.ReadableStreamDefaultReader;
+      if (body == null) return;
+      reader = body.getReader() as web.ReadableStreamDefaultReader;
       while (true) {
-        final result = await reader.read().toDart;
+        if (cancelled) return;
+        final result = await reader!.read().toDart;
         if (result.done) break;
         final value = result.value;
         if (value != null) {
           final bytes = (value as JSUint8Array).toDart;
           final text = utf8.decode(bytes, allowMalformed: true);
           for (final ev in parser.add(text)) {
+            if (controller.isClosed) return;
             controller.add(ev);
-            if (ev.event == 'done') {
-              await controller.close();
-              return;
-            }
+            if (ev.event == 'done') return;
           }
         }
       }
-      await controller.close();
     } catch (e) {
-      controller.add(SseEvent('error', {'message': e.toString()}, null));
-      await controller.close();
+      if (!cancelled && !controller.isClosed) {
+        controller.add(SseEvent('error', {'message': e.toString()}, null));
+      }
+    } finally {
+      if (!controller.isClosed) await controller.close();
     }
   }
 
   controller.onListen = run;
+  // Listener went away (widget disposed, navigation): abort the fetch reader so
+  // the agent stream isn't consumed with no consumer.
+  controller.onCancel = () {
+    cancelled = true;
+    try {
+      reader?.cancel();
+    } catch (_) {
+      // Reader may already be released; nothing to do.
+    }
+  };
   return controller.stream;
 }

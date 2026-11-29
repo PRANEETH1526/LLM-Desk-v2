@@ -138,12 +138,27 @@ async def main() -> int:
         if "def mul" not in diff_text:
             failures.append("git_diff missing the edit")
 
-        mark("APPROVE -> TOOL git_commit")
-        r = await tools.invoke("git_commit", {"message": "smoke: add mul()"}, ctx)
+        mark("APPROVE -> TOOL git_commit (approved paths only)")
+        # The approval endpoint passes exactly the paths from the pending diffs;
+        # run_shell's .pyc debris above must NOT end up in the commit.
+        approved = [path for path, _before, _after in diffs]
+        detail(f"approved paths: {approved}")
+        r = await tools.invoke(
+            "git_commit", {"message": "smoke: add mul()", "paths": approved}, ctx
+        )
         commit_sha = r.output.get("commit_sha", "")
         detail(f"ok={r.ok} commit_sha={commit_sha[:12]}")
         if not r.ok or not commit_sha:
+            detail(f"output: {r.output}")
             failures.append("git_commit failed")
+
+        committed = await sbx.run("git show --name-only --format= -z HEAD")
+        committed_files = [p for p in committed.stdout.split("\0") if p]
+        detail(f"files in commit: {committed_files}")
+        if committed_files != approved:
+            failures.append(
+                f"commit contains unreviewed files: {committed_files} != {approved}"
+            )
 
         mark("TOOL git_push -> in-container remote")
         r = await tools.invoke("git_push", {}, ctx)

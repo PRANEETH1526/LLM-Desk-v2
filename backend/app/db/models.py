@@ -68,6 +68,11 @@ class Credential(Base):
     provider_name: Mapped[str] = mapped_column(String(64), nullable=False)  # openai, anthropic, github...
     encrypted_secret: Mapped[str] = mapped_column(Text, nullable=False)
     label: Mapped[str] = mapped_column(String(128), default="default")
+    # Models discovered at connect time (llm_provider only). Persisted so the
+    # picker can list real models on later loads instead of falling back to a
+    # hardcoded default list (which is wrong for custom / OpenAI-compatible
+    # endpoints whose available models are only known after connecting).
+    models: Mapped[list | None] = mapped_column(SAJSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     last_validated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -117,6 +122,48 @@ class Message(Base):
     attachments: Mapped[list["Attachment"]] = relationship(
         back_populates="message", cascade="all, delete-orphan"
     )
+
+
+class ChatThread(Base):
+    """A plain (repo-free) conversation shown in the History tab.
+
+    Distinct from ``Session`` (the coding-agent flow): a chat thread is just a
+    back-and-forth with the model, persisted so it appears in History.
+    """
+
+    __tablename__ = "chat_threads"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(255), default="New chat")
+    model_provider: Mapped[str] = mapped_column(String(64), default="")
+    model_name: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
+
+    messages: Mapped[list["ChatMessage"]] = relationship(
+        back_populates="thread",
+        cascade="all, delete-orphan",
+        order_by="ChatMessage.created_at",
+    )
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    thread_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("chat_threads.id", ondelete="CASCADE"), index=True
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)  # user | assistant
+    content: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    thread: Mapped[ChatThread] = relationship(back_populates="messages")
 
 
 class Attachment(Base):

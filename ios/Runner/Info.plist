@@ -45,5 +45,13 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<!-- Attaching files to a message. iOS terminates the app if it asks for
+	     either of these without a usage description. Android needs no
+	     equivalent: image_picker goes through system intents there, and
+	     declaring CAMERA would instead force a runtime grant we do not want. -->
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Attach a screenshot or image from your library to a message for the coding agent.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Take a photo to attach to a message for the coding agent.</string>
 </dict>
 </plist>

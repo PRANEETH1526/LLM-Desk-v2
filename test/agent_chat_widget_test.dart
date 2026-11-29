@@ -6,6 +6,7 @@
 // network boundary (AgentApi) is faked, feeding it the exact event shapes the
 // live backend emits (verified separately by tool/agent_smoke.dart).
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,8 +19,27 @@ class FakeAgentApi extends AgentApi {
   final _controller = StreamController<SseEvent>();
   FakeAgentApi() : super('http://fake');
 
+  /// Attachment ids the UI sent with the message, in order.
+  List<String> sentAttachmentIds = const [];
+  final List<String> uploaded = [];
+
   @override
-  Future<String> postMessage(String sessionId, String content) async {
+  Future<String> uploadAttachment({
+    required String filename,
+    required Uint8List bytes,
+    String? mimeType,
+  }) async {
+    uploaded.add('$filename:${bytes.lengthInBytes}:$mimeType');
+    return 'att-${uploaded.length}';
+  }
+
+  @override
+  Future<String> postMessage(
+    String sessionId,
+    String content, {
+    List<String> attachmentIds = const [],
+  }) async {
+    sentAttachmentIds = attachmentIds;
     // Emit the same sequence the mock backend produces, asynchronously, so the
     // UI updates frame-by-frame like a real stream.
     scheduleMicrotask(() async {
@@ -55,7 +75,8 @@ class FakeAgentApi extends AgentApi {
   }
 
   @override
-  Stream<SseEvent> streamEvents(String sessionId) => _controller.stream;
+  Stream<SseEvent> streamEvents(String sessionId, {int? lastEventId}) =>
+      _controller.stream;
 
   @override
   Future<List<DiffEntry>> pendingDiffs(String sessionId) async => [
@@ -100,8 +121,9 @@ void main() {
     expect(find.textContaining('🔧 write_file'), findsOneWidget);
     expect(find.textContaining('wrote agent_demo.txt (57 chars)'), findsOneWidget);
 
-    // The streamed assistant token rendered.
-    expect(find.textContaining('Done. I wrote your request'), findsWidgets);
+    // The streamed assistant token rendered (now via GptMarkdown → RichText).
+    expect(find.textContaining('Done. I wrote your request', findRichText: true),
+        findsWidgets);
 
     // The proposed diff card appeared with the file + Approve/Reject.
     expect(find.text('Proposed changes'), findsOneWidget);

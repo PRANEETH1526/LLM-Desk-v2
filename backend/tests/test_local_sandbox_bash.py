@@ -156,7 +156,7 @@ async def test_git_auth_env_reaches_git_through_resolved_bash():
 
         # (a) the env vars themselves survive the trip through resolved bash
         echoed = await sbx.run("echo $GIT_CONFIG_COUNT:$GIT_CONFIG_KEY_0", env=auth)
-        assert echoed.stdout.strip() == "1:http.https://github.com/.extraheader"
+        assert echoed.stdout.strip() == "2:http.https://github.com/.extraheader"
 
         # (b) git, invoked through that bash, actually applies the injected
         #     header — surfaced at "command" scope, i.e. from env not disk.

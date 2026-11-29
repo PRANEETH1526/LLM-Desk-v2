@@ -181,15 +181,39 @@ Run in order; do not declare Phase 1 done until all pass:
 4. **`/run`** a real session end-to-end against `SANDBOX_PROVIDER=docker`: small real edit → `run_shell` (e.g. run a test) → `git_diff` → approve → commit. Report evidence per row (what ran, what was observed) the same way prior phases were reported.
 
 **Definition of Done (Phase 1)**
-- [ ] `docker` SDK added to requirements and installed.
-- [ ] `SANDBOX_DOCKER_*` settings + `.env.example` documented.
-- [ ] `get_sandbox_provider()` has a `docker` branch (lazy import, no prod block).
-- [ ] `DockerSandboxProvider`/`DockerSandbox` implement the full `Sandbox`/`SandboxProvider` contract with all docker-py calls thread-offloaded.
-- [ ] Timeout enforced in-container + backstopped; timeout errors never leak the command.
-- [ ] Tier A tests pass with no daemon; suite stays hermetic (Tier B skips cleanly).
-- [ ] Tier B passes with a real daemon, **including the on-disk `.git/config` no-token proof**.
-- [ ] `/code-review` and `/security-review` findings resolved.
-- [ ] A real `/run` docker session: edit → run → diff → approve → commit, reported with evidence.
+- [x] `docker` SDK added to requirements and installed.
+- [x] `SANDBOX_DOCKER_*` settings + `.env.example` documented.
+- [x] `get_sandbox_provider()` has a `docker` branch (lazy import, no prod block).
+- [x] `DockerSandboxProvider`/`DockerSandbox` implement the full `Sandbox`/`SandboxProvider` contract with all docker-py calls thread-offloaded.
+- [x] Timeout enforced in-container + backstopped; timeout errors never leak the command.
+- [x] Tier A tests pass with no daemon; suite stays hermetic (Tier B skips cleanly).
+- [x] Tier B passes with a real daemon, **including the on-disk `.git/config` no-token proof**.
+- [ ] `/code-review` and `/security-review` findings resolved. (No record of these reviews in the repo; commit c40e2e4 reworked the cap hardening, but the review output itself isn't captured.)
+- [x] A real `/run` docker session: edit → run → diff → approve → commit, reported with evidence.
+
+**Evidence (2026-10-21, Docker Desktop 29.7.2)**
+- Daemon down (suite before the chat/migration tests were added): `pytest -q` →
+  104 passed, 3 skipped (Tier B).
+- Daemon up: `pytest tests/test_docker_provider.py -v` → 16 passed, including
+  `test_docker_roundtrip`, `test_docker_run_real_timeout_maps_without_command`,
+  and `test_clone_leaves_no_token_in_git_config`.
+- `python -m harness.docker_smoke` → exit 0: `run_shell` printed `mul(6,7)=42`,
+  pushed SHA matched the remote's `main`, PAT absent from `.git/config`.
+- Real HTTP session, `SANDBOX_PROVIDER=docker`, remote served by a `git daemon`
+  container on the session network, model scripted (write_file → run_shell →
+  git_diff → answer): `POST /sessions` created a container and cloned (19.4 s),
+  SSE streamed all three tool calls (`run_shell` exit 0), `POST /approve`
+  committed `357e47e` and pushed it (present in the remote, authored with the
+  user's email), close + resume built a fresh container at `357e47e` (16.5 s)
+  with a token-free `.git/config`, `CapDrop=[NET_RAW]`, `no-new-privileges`,
+  1 GiB memory, 512 pids.
+- Found during the run (not provider-specific): approval ran `git add -A`, so
+  the commit also contained `__pycache__/app.cpython-312.pyc`, written by
+  `run_shell` and never shown in the reviewed diff. **Fixed** — `git_commit` now
+  commits only the approved paths with hooks disabled; re-running
+  `harness.docker_smoke` on a live container reports `approved paths: ['app.py']`
+  / `files in commit: ['app.py']` while `git_diff` still shows the `.pyc` as an
+  uncommitted working-tree change. Covered by `tests/test_approval_scope.py`.
 
 ---
 

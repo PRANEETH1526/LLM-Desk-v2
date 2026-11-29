@@ -16,15 +16,31 @@ import pytest
 _TMP_DB = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 _TMP_DB.close()
 
-os.environ.setdefault("ENVIRONMENT", "test")
-os.environ.setdefault("DATABASE_URL", f"sqlite+aiosqlite:///{_TMP_DB.name}")
-os.environ.setdefault("SANDBOX_PROVIDER", "local")
-os.environ.setdefault("STORAGE_PROVIDER", "local")
-os.environ.setdefault(
-    "STORAGE_LOCAL_DIR", tempfile.mkdtemp(prefix="sbx-storage-")
-)
-os.environ.setdefault("LOG_JSON", "false")
-os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-that-is-at-least-32-bytes-long")
+# These are *assigned*, not defaulted. `setdefault` let whatever happened to be
+# exported in the developer's shell silently replace the suite's own
+# configuration: a leftover DATABASE_URL pointed the tests at a dead Postgres
+# (and later at a deleted SQLite path), failing every test that touches the
+# database with an error that looks nothing like the real cause. A leaked
+# SANDBOX_PROVIDER=docker or DEMO_REPO_URL is worse — the suite would quietly
+# start driving real containers or cloning from somewhere unexpected.
+#
+# To point the suite at a different database on purpose, set TEST_DATABASE_URL.
+_FORCED_ENV = {
+    "ENVIRONMENT": "test",
+    "DATABASE_URL": os.environ.get(
+        "TEST_DATABASE_URL", f"sqlite+aiosqlite:///{_TMP_DB.name}"
+    ),
+    "SANDBOX_PROVIDER": "local",
+    "STORAGE_PROVIDER": "local",
+    "STORAGE_LOCAL_DIR": tempfile.mkdtemp(prefix="sbx-storage-"),
+    "MODEL_ROUTER": "litellm",  # tests inject fakes; never the offline mock
+    "LOG_JSON": "false",
+    "JWT_SECRET_KEY": "test-secret-key-that-is-at-least-32-bytes-long",
+}
+os.environ.update(_FORCED_ENV)
+# Settings that must be absent, not merely overridden.
+for _leaked in ("DEMO_REPO_URL", "E2B_API_KEY"):
+    os.environ.pop(_leaked, None)
 
 
 @pytest.fixture(scope="session", autouse=True)
